@@ -1,0 +1,40 @@
+name: PostgreSQL integration
+
+on:
+  pull_request:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          repository: postgres/postgres
+          ref: 702b3dc86d35bcc08c8e23cffa3c4d9fe9d32c85 # REL_17_12
+          path: .postgres-source
+          persist-credentials: false
+      - name: Build PostgreSQL 17.12
+        working-directory: .postgres-source
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bison flex
+          ./configure --prefix="$RUNNER_TEMP/seiyaku-postgres" --without-icu --without-readline --without-zlib
+          make -j"$(nproc)"
+          make install
+          printf 'SEIYAKU_PG_BIN_DIR=%s\n' "$RUNNER_TEMP/seiyaku-postgres/bin" >> "$GITHUB_ENV"
+      - name: Run the real PostgreSQL tests
+        run: |
+          set -eu
+          cargo test --locked -p seiyaku-pg --lib -- --ignored
+          cargo test --locked -p seiyaku-pg --example pg_transfer -- --ignored
+          cargo test --locked -p seiyaku-pg --example pg_crash_restart -- --ignored

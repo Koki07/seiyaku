@@ -1,0 +1,12 @@
+[workspace]
+members = [
+    "crates/seiyaku",
+    "crates/seiyaku-cli",
+    "crates/seiyaku-pg",
+    "samples/transfer",
+    "samples/inventory",
+]
+resolver = "3"
+
+[workspace.package]
+rust-version = "1.87.0"

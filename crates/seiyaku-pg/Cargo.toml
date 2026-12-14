@@ -1,0 +1,31 @@
+[package]
+name = "seiyaku-pg"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+description = "PostgreSQL fault testing with disposable, harness-owned clusters"
+repository = "https://github.com/Koki07/seiyaku"
+publish = false
+include = ["/LICENSE-MIT", "/LICENSE-APACHE", "/src/", "/README.md", "/PG_CRASH_RESTART.md"]
+
+[dependencies]
+getrandom = "0.4"
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[dependencies.tokio]
+version = "1"
+features = ["io-util", "macros", "net", "rt", "sync", "time"]
+
+[dependencies.tokio-postgres]
+version = "=0.7.19"
+
+[dev-dependencies]
+seiyaku = { path = "../seiyaku" }
+seiyaku-transfer = { path = "../../samples/transfer" }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "sync"] }

@@ -1,0 +1,124 @@
+use std::env::temp_dir;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+use seiyaku::contract::Verdict;
+use seiyaku::history::{
+    ArtifactIdentity, Header, HistoryBuilder, Limits, RecordedResult, ReplayIdentity, Termination,
+};
+use seiyaku::report::Report;
+
+struct InputFile(PathBuf);
+
+impl InputFile {
+    fn new(name: &str, bytes: &[u8]) -> Self {
+        let path = temp_dir().join(format!("seiyaku-cli-{}-{name}", std::process::id()));
+        let mut file = File::create_new(&path).unwrap();
+        file.write_all(bytes).unwrap();
+        Self(path)
+    }
+
+    fn write(&self, bytes: &[u8]) {
+        File::create(&self.0).unwrap().write_all(bytes).unwrap();
+    }
+
+    fn invoke(&self, command: &str) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
+            .arg(command)
+            .arg(&self.0)
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for InputFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[test]
+fn history_format_success_is_independent_of_the_stored_verdict() {
+    let identity = ArtifactIdentity {
+        name: "an independent application's artifact".into(),
+        version: "1".into(),
+        content_hash: "fixture".into(),
+    };
+    let history = HistoryBuilder::new(Header {
+        generator: identity.clone(),
+        replay: ReplayIdentity {
+            prng_version: "example".into(),
+            strategy_version: "example".into(),
+            contract: identity.clone(),
+            reference_model: identity.clone(),
+            adapter: identity,
+            target_source_version: "sample".into(),
+        },
+        seed: 0,
+        run_config: Default::default(),
+        initial_state: Vec::new(),
+        inputs: Vec::new(),
+        fault_plan: Vec::new(),
+    })
+    .finish(
+        Termination::Normal,
+        RecordedResult::Verdict(Verdict::Fail),
+        None,
+    )
+    .unwrap();
+    let bytes = history.encode(Limits::default()).unwrap();
+    let file = InputFile::new("history.jsonl", &bytes);
+    let output = file.invoke("validate-history");
+    assert_eq!(output.status.code(), Some(0));
+    let message = String::from_utf8(output.stdout).unwrap();
+    assert!(message.contains("format validated"));
+    assert!(!message.contains("Pass"));
+
+    let first_newline = bytes.iter().position(|&byte| byte == b'\n').unwrap();
+    file.write(&bytes[..=first_newline]);
+    let output = file.invoke("validate-history");
+    assert_eq!(output.status.code(), Some(3));
+    assert!(output.stdout.is_empty());
+
+    let raw = String::from_utf8(bytes).unwrap();
+    for changed in [
+        raw.replacen(r#""seed":0"#, r#""seed":1"#, 1),
+        raw.replacen(r#""v":1"#, r#""v":42"#, 1),
+    ] {
+        file.write(changed.as_bytes());
+        let output = file.invoke("validate-history");
+        assert_eq!(output.status.code(), Some(3));
+        assert!(output.stdout.is_empty());
+    }
+
+    assert_eq!(file.invoke("replay").status.code(), Some(3));
+}
+
+#[test]
+fn report_display_preserves_the_recorded_incomplete_status() {
+    let report = Report::new(false, Vec::new(), vec!["More schedules remain".into()]).unwrap();
+    let mut bytes = Vec::new();
+    report.write(&mut bytes).unwrap();
+    let file = InputFile::new("report.json", &bytes);
+    let output = file.invoke("show-report");
+    assert_eq!(output.status.code(), Some(2));
+    let message = String::from_utf8(output.stdout).unwrap();
+    assert!(message.contains("Recorded report (format validated)"));
+    assert!(message.contains("Campaign incomplete"));
+    assert!(message.contains("More schedules remain"));
+
+    let unknown_version = String::from_utf8(bytes)
+        .unwrap()
+        .replacen(r#""v":1"#, r#""v":42"#, 1);
+    file.write(unknown_version.as_bytes());
+    let output = file.invoke("show-report");
+    assert_eq!(output.status.code(), Some(3));
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("unsupported report version 42")
+    );
+}

@@ -1,0 +1,13 @@
+[package]
+name = "seiyaku-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+description = "Inspect seiyaku transaction reports and validate history files"
+repository = "https://github.com/Koki07/seiyaku"
+publish = false
+include = ["/LICENSE-MIT", "/LICENSE-APACHE", "/src/", "/tests/"]
+
+[dependencies]
+seiyaku = { path = "../seiyaku", version = "=0.1.0" }

@@ -1,0 +1,51 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  rust:
+    name: Rust ${{ matrix.rust }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        rust: ['1.87.0', stable]
+        os: [ubuntu-24.04, windows-2022]
+    env:
+      RUST_VERSION: ${{ matrix.rust }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - name: Install the selected Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustc +"$RUST_VERSION" --version --verbose
+      - name: Build and test the workspace on Linux
+        if: runner.os == 'Linux'
+        run: |
+          cargo +"$RUST_VERSION" build --locked --workspace --all-targets
+          cargo +"$RUST_VERSION" test --locked --workspace
+      - name: Build and test the virtual crates on Windows
+        if: runner.os == 'Windows'
+        run: |
+          crates=(-p seiyaku -p seiyaku-cli -p seiyaku-transfer -p seiyaku-inventory)
+          cargo +"$RUST_VERSION" build --locked "${crates[@]}" --all-targets
+          cargo +"$RUST_VERSION" test --locked "${crates[@]}"
