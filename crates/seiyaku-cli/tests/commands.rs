@@ -122,3 +122,30 @@ fn report_display_preserves_the_recorded_incomplete_status() {
             .contains("unsupported report version 42")
     );
 }
+
+#[test]
+fn version_flag_prints_package_version_and_rejects_extra_args() {
+    let expected = format!("seiyaku-cli {}\n", env!("CARGO_PKG_VERSION"));
+    for flag in ["-V", "--version"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
+            .arg(flag)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+        assert!(output.stderr.is_empty());
+
+        let extra = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
+            .arg(flag)
+            .arg("extra")
+            .output()
+            .unwrap();
+        assert_eq!(extra.status.code(), Some(3));
+        assert!(extra.stdout.is_empty());
+        assert!(
+            String::from_utf8(extra.stderr)
+                .unwrap()
+                .contains("--version")
+        );
+    }
+}

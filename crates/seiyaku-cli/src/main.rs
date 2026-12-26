@@ -9,7 +9,11 @@ use std::process::ExitCode;
 use seiyaku::history::{History, Limits};
 use seiyaku::report::{ReplayReference, Report, ScenarioResult};
 
-const USAGE: &str = "usage: seiyaku-cli show-report <report.json>\n       seiyaku-cli validate-history <history.jsonl>";
+const USAGE: &str = concat!(
+    "usage: seiyaku-cli show-report <report.json>\n",
+    "       seiyaku-cli validate-history <history.jsonl>\n",
+    "       seiyaku-cli --version",
+);
 
 fn show_report(report: &Report, mut output: impl Write) -> io::Result<()> {
     writeln!(output, "Recorded report (format validated)")?;
@@ -79,6 +83,10 @@ fn run() -> Result<u8, Box<dyn Error>> {
     match (command.to_str(), path) {
         (Some("-h" | "--help"), None) => {
             writeln!(output, "{USAGE}")?;
+            Ok(0)
+        }
+        (Some("-V" | "--version"), None) => {
+            writeln!(output, "seiyaku-cli {}", env!("CARGO_PKG_VERSION"))?;
             Ok(0)
         }
         (Some("show-report"), Some(path)) => {
