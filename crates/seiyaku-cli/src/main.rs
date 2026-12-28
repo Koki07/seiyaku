@@ -11,7 +11,7 @@ use seiyaku::report::{ReplayReference, Report, ScenarioResult};
 
 const USAGE: &str = concat!(
     "usage: seiyaku-cli show-report [--json] [--] <report.json>\n",
-    "       seiyaku-cli validate-history <history.jsonl>\n",
+    "       seiyaku-cli validate-history [--json] [--] <history.jsonl>\n",
     "       seiyaku-cli --version",
 );
 
@@ -72,7 +72,7 @@ fn write_text(mut output: impl Write, text: &str) -> io::Result<()> {
     writeln!(output, "{escaped}")
 }
 
-fn parse_show_report_args(
+fn parse_file_args(
     args: &mut impl Iterator<Item = std::ffi::OsString>,
 ) -> Result<(bool, std::ffi::OsString), &'static str> {
     let mut json = false;
@@ -114,7 +114,7 @@ fn run() -> Result<u8, Box<dyn Error>> {
             Ok(0)
         }
         Some("show-report") => {
-            let (json, path) = parse_show_report_args(&mut args)?;
+            let (json, path) = parse_file_args(&mut args)?;
             let report = Report::read(BufReader::new(File::open(path)?))?;
             if json {
                 report.write_summary_json(output)?;
@@ -124,18 +124,19 @@ fn run() -> Result<u8, Box<dyn Error>> {
             Ok(report.exit_code())
         }
         Some("validate-history") => {
-            let path = args.next().ok_or(USAGE)?;
-            if args.next().is_some() {
-                return Err(USAGE.into());
-            }
+            let (json, path) = parse_file_args(&mut args)?;
             let history = History::read(BufReader::new(File::open(path)?), Limits::default())?;
-            writeln!(
-                output,
-                "History v{} format validated ({} events, recorded termination {:?})",
-                seiyaku::history::VERSION,
-                history.events().len(),
-                history.termination(),
-            )?;
+            if json {
+                history.write_validation_json(&mut output)?;
+            } else {
+                writeln!(
+                    output,
+                    "History v{} format validated ({} events, recorded termination {:?})",
+                    seiyaku::history::VERSION,
+                    history.events().len(),
+                    history.termination(),
+                )?;
+            }
             Ok(0)
         }
         _ => Err(USAGE.into()),

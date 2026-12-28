@@ -9,7 +9,7 @@ mod format;
 #[cfg(test)]
 mod tests;
 
-use std::io::BufRead;
+use std::io::{self, BufRead};
 use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
@@ -379,6 +379,26 @@ impl History {
     /// Read and validate the entire stream. A missing footer never yields a History.
     pub fn read(reader: impl BufRead, limits: Limits) -> Result<Self, HistoryError> {
         format::read(reader, limits)
+    }
+
+    /// Write one JSON line summarizing format validation without reporting a contract verdict.
+    pub fn write_validation_json(&self, mut writer: impl io::Write) -> io::Result<()> {
+        #[derive(Serialize)]
+        struct Validation {
+            v: u64,
+            events: usize,
+            termination: Termination,
+            format_validated: bool,
+        }
+
+        let summary = Validation {
+            v: VERSION,
+            events: self.events().len(),
+            termination: self.termination(),
+            format_validated: true,
+        };
+        serde_json::to_writer(&mut writer, &summary)?;
+        writer.write_all(b"\n")
     }
 
     /// Encode canonical UTF-8 JSON Lines within the configured limits.

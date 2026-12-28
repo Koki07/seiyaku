@@ -14,7 +14,9 @@ struct InputFile(PathBuf);
 
 impl InputFile {
     fn new(name: &str, bytes: &[u8]) -> Self {
-        let path = temp_dir().join(format!("seiyaku-cli-{}-{name}", std::process::id()));
+        let dir = temp_dir().join(format!("seiyaku-cli-{}-{name}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join(name);
         let mut file = File::create_new(&path).unwrap();
         file.write_all(bytes).unwrap();
         Self(path)
@@ -24,10 +26,11 @@ impl InputFile {
         File::create(&self.0).unwrap().write_all(bytes).unwrap();
     }
 
-    fn invoke(&self, command: &str) -> Output {
+    fn invoke(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
-            .arg(command)
-            .arg(&self.0)
+            .current_dir(self.0.parent().unwrap())
+            .args(args)
+            .arg(self.0.file_name().unwrap())
             .output()
             .unwrap()
     }
@@ -36,11 +39,11 @@ impl InputFile {
 impl Drop for InputFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+        let _ = fs::remove_dir(self.0.parent().unwrap());
     }
 }
 
-#[test]
-fn history_format_success_is_independent_of_the_stored_verdict() {
+fn failing_history() -> Vec<u8> {
     let identity = ArtifactIdentity {
         name: "an independent application's artifact".into(),
         version: "1".into(),
@@ -68,9 +71,77 @@ fn history_format_success_is_independent_of_the_stored_verdict() {
         None,
     )
     .unwrap();
-    let bytes = history.encode(Limits::default()).unwrap();
+    history.encode(Limits::default()).unwrap()
+}
+
+const VALIDATION_JSON: &[u8] =
+    b"{\"v\":1,\"events\":0,\"termination\":\"normal\",\"format_validated\":true}\n";
+
+#[test]
+fn history_json_omits_the_stored_verdict_and_requires_valid_input() {
+    let bytes = failing_history();
+    let file = InputFile::new("validation.jsonl", &bytes);
+    let args = &["validate-history", "--json"];
+    let output = file.invoke(args);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, VALIDATION_JSON);
+
+    let raw = String::from_utf8(bytes).unwrap();
+    let tampered = raw.replacen(r#""seed":0"#, r#""seed":1"#, 1);
+    for invalid in [b"invalid".as_slice(), tampered.as_bytes()] {
+        file.write(invalid);
+        let output = file.invoke(args);
+        assert_eq!(output.status.code(), Some(3));
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn history_separator_accepts_hyphen_prefixed_paths() {
+    for name in ["-weird.jsonl", "--json"] {
+        let file = InputFile::new(name, &failing_history());
+        let text = file.invoke(&["validate-history", "--"]);
+        assert_eq!(text.status.code(), Some(0));
+        assert_eq!(
+            text.stdout,
+            b"History v1 format validated (0 events, recorded termination Normal)\n"
+        );
+        let json = file.invoke(&["validate-history", "--json", "--"]);
+        assert_eq!(json.status.code(), Some(0));
+        assert_eq!(json.stdout, VALIDATION_JSON);
+    }
+}
+
+#[test]
+fn invalid_history_arguments_print_usage() {
+    for args in [
+        &["--xml"][..],
+        &["-x"],
+        &["-"],
+        &["--"],
+        &["--json"],
+        &["--json", "--"],
+        &["history.jsonl", "--json"],
+        &["--json", "--xml"],
+        &["--json", "--json"],
+        &["--json", "history.jsonl", "extra"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
+            .arg("validate-history")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(output.stderr.starts_with(b"usage:"), "{args:?}");
+    }
+}
+
+#[test]
+fn history_format_success_is_independent_of_the_stored_verdict() {
+    let bytes = failing_history();
     let file = InputFile::new("history.jsonl", &bytes);
-    let output = file.invoke("validate-history");
+    let output = file.invoke(&["validate-history"]);
     assert_eq!(output.status.code(), Some(0));
     let message = String::from_utf8(output.stdout).unwrap();
     assert!(message.contains("format validated"));
@@ -78,7 +149,7 @@ fn history_format_success_is_independent_of_the_stored_verdict() {
 
     let first_newline = bytes.iter().position(|&byte| byte == b'\n').unwrap();
     file.write(&bytes[..=first_newline]);
-    let output = file.invoke("validate-history");
+    let output = file.invoke(&["validate-history"]);
     assert_eq!(output.status.code(), Some(3));
     assert!(output.stdout.is_empty());
 
@@ -88,12 +159,12 @@ fn history_format_success_is_independent_of_the_stored_verdict() {
         raw.replacen(r#""v":1"#, r#""v":42"#, 1),
     ] {
         file.write(changed.as_bytes());
-        let output = file.invoke("validate-history");
+        let output = file.invoke(&["validate-history"]);
         assert_eq!(output.status.code(), Some(3));
         assert!(output.stdout.is_empty());
     }
 
-    assert_eq!(file.invoke("replay").status.code(), Some(3));
+    assert_eq!(file.invoke(&["replay"]).status.code(), Some(3));
 }
 
 #[test]
@@ -102,7 +173,7 @@ fn report_display_preserves_the_recorded_incomplete_status() {
     let mut bytes = Vec::new();
     report.write(&mut bytes).unwrap();
     let file = InputFile::new("report.json", &bytes);
-    let output = file.invoke("show-report");
+    let output = file.invoke(&["show-report"]);
     assert_eq!(output.status.code(), Some(2));
     let message = String::from_utf8(output.stdout).unwrap();
     assert!(message.contains("Recorded report (format validated)"));
@@ -113,7 +184,7 @@ fn report_display_preserves_the_recorded_incomplete_status() {
         .unwrap()
         .replacen(r#""v":1"#, r#""v":42"#, 1);
     file.write(unknown_version.as_bytes());
-    let output = file.invoke("show-report");
+    let output = file.invoke(&["show-report"]);
     assert_eq!(output.status.code(), Some(3));
     assert!(output.stdout.is_empty());
     assert!(
@@ -225,18 +296,9 @@ fn show_report_json_outputs_summary_and_preserves_exit_code() {
     );
 
     let hyphen_name = format!("-seiyaku-cli-{}-hyphen.json", std::process::id());
-    let hyphen_path = temp_dir().join(&hyphen_name);
-    File::create_new(&hyphen_path)
-        .unwrap()
-        .write_all(&bytes)
-        .unwrap();
-    let _hyphen_guard = InputFile(hyphen_path);
+    let hyphen_file = InputFile::new(&hyphen_name, &bytes);
 
-    let bare_hyphen = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
-        .current_dir(temp_dir())
-        .args(["show-report", &hyphen_name])
-        .output()
-        .unwrap();
+    let bare_hyphen = hyphen_file.invoke(&["show-report"]);
     assert_eq!(bare_hyphen.status.code(), Some(3));
     assert!(bare_hyphen.stdout.is_empty());
     assert!(
@@ -245,11 +307,7 @@ fn show_report_json_outputs_summary_and_preserves_exit_code() {
             .contains("usage:")
     );
 
-    let escaped_hyphen_text = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
-        .current_dir(temp_dir())
-        .args(["show-report", "--", &hyphen_name])
-        .output()
-        .unwrap();
+    let escaped_hyphen_text = hyphen_file.invoke(&["show-report", "--"]);
     assert_eq!(escaped_hyphen_text.status.code(), Some(2));
     assert!(escaped_hyphen_text.stderr.is_empty());
     assert!(
@@ -258,11 +316,7 @@ fn show_report_json_outputs_summary_and_preserves_exit_code() {
             .contains("Recorded report (format validated)")
     );
 
-    let escaped_hyphen_json = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
-        .current_dir(temp_dir())
-        .args(["show-report", "--json", "--", &hyphen_name])
-        .output()
-        .unwrap();
+    let escaped_hyphen_json = hyphen_file.invoke(&["show-report", "--json", "--"]);
     assert_eq!(escaped_hyphen_json.status.code(), Some(2));
     assert!(escaped_hyphen_json.stderr.is_empty());
     assert_eq!(
