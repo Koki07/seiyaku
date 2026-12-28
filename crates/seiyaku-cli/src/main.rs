@@ -9,7 +9,11 @@ use std::process::ExitCode;
 use seiyaku::history::{History, Limits};
 use seiyaku::report::{ReplayReference, Report, ScenarioResult};
 
-const USAGE: &str = "usage: seiyaku-cli show-report <report.json>\n       seiyaku-cli validate-history <history.jsonl>";
+const USAGE: &str = concat!(
+    "usage: seiyaku-cli show-report [--json] [--] <report.json>\n",
+    "       seiyaku-cli validate-history [--json] [--] <history.jsonl>\n",
+    "       seiyaku-cli --version",
+);
 
 fn show_report(report: &Report, mut output: impl Write) -> io::Result<()> {
     writeln!(output, "Recorded report (format validated)")?;
@@ -68,33 +72,71 @@ fn write_text(mut output: impl Write, text: &str) -> io::Result<()> {
     writeln!(output, "{escaped}")
 }
 
+fn parse_file_args(
+    args: &mut impl Iterator<Item = std::ffi::OsString>,
+) -> Result<(bool, std::ffi::OsString), &'static str> {
+    let mut json = false;
+    let mut next = args.next().ok_or(USAGE)?;
+    if next == "--json" {
+        json = true;
+        next = args.next().ok_or(USAGE)?;
+    }
+    let path = if next == "--" {
+        args.next().ok_or(USAGE)?
+    } else if next.as_encoded_bytes().starts_with(b"-") {
+        return Err(USAGE);
+    } else {
+        next
+    };
+    if args.next().is_some() {
+        return Err(USAGE);
+    }
+    Ok((json, path))
+}
+
 fn run() -> Result<u8, Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let command = args.next().ok_or(USAGE)?;
-    let path = args.next();
-    if args.next().is_some() {
-        return Err(USAGE.into());
-    }
     let mut output = io::stdout().lock();
-    match (command.to_str(), path) {
-        (Some("-h" | "--help"), None) => {
+    match command.to_str() {
+        Some("-h" | "--help") => {
+            if args.next().is_some() {
+                return Err(USAGE.into());
+            }
             writeln!(output, "{USAGE}")?;
             Ok(0)
         }
-        (Some("show-report"), Some(path)) => {
+        Some("-V" | "--version") => {
+            if args.next().is_some() {
+                return Err(USAGE.into());
+            }
+            writeln!(output, "seiyaku-cli {}", env!("CARGO_PKG_VERSION"))?;
+            Ok(0)
+        }
+        Some("show-report") => {
+            let (json, path) = parse_file_args(&mut args)?;
             let report = Report::read(BufReader::new(File::open(path)?))?;
-            show_report(&report, output)?;
+            if json {
+                report.write_summary_json(output)?;
+            } else {
+                show_report(&report, output)?;
+            }
             Ok(report.exit_code())
         }
-        (Some("validate-history"), Some(path)) => {
+        Some("validate-history") => {
+            let (json, path) = parse_file_args(&mut args)?;
             let history = History::read(BufReader::new(File::open(path)?), Limits::default())?;
-            writeln!(
-                output,
-                "History v{} format validated ({} events, recorded termination {:?})",
-                seiyaku::history::VERSION,
-                history.events().len(),
-                history.termination(),
-            )?;
+            if json {
+                history.write_validation_json(&mut output)?;
+            } else {
+                writeln!(
+                    output,
+                    "History v{} format validated ({} events, recorded termination {:?})",
+                    seiyaku::history::VERSION,
+                    history.events().len(),
+                    history.termination(),
+                )?;
+            }
             Ok(0)
         }
         _ => Err(USAGE.into()),

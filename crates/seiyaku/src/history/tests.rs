@@ -93,6 +93,26 @@ fn fixture() -> History {
         .unwrap()
 }
 
+#[test]
+fn validation_json_reports_only_format_metadata() {
+    for (termination, name) in [
+        (Termination::Normal, "normal"),
+        (Termination::Abnormal, "abnormal"),
+        (Termination::Interrupted, "interrupted"),
+    ] {
+        let history = History {
+            termination,
+            ..fixture()
+        };
+        let mut output = Vec::new();
+        history.write_validation_json(&mut output).unwrap();
+        let expected = format!(
+            "{{\"v\":1,\"events\":3,\"termination\":\"{name}\",\"format_validated\":true}}\n"
+        );
+        assert_eq!(output, expected.as_bytes());
+    }
+}
+
 fn encoded_fixture() -> String {
     String::from_utf8(fixture().encode(Limits::default()).unwrap()).unwrap()
 }
