@@ -122,3 +122,184 @@ fn report_display_preserves_the_recorded_incomplete_status() {
             .contains("unsupported report version 42")
     );
 }
+
+#[test]
+fn version_flag_prints_package_version_and_rejects_extra_args() {
+    let expected = format!("seiyaku-cli {}\n", env!("CARGO_PKG_VERSION"));
+    for flag in ["-V", "--version"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
+            .arg(flag)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+        assert!(output.stderr.is_empty());
+
+        let extra = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
+            .arg(flag)
+            .arg("extra")
+            .output()
+            .unwrap();
+        assert_eq!(extra.status.code(), Some(3));
+        assert!(extra.stdout.is_empty());
+        assert!(
+            String::from_utf8(extra.stderr)
+                .unwrap()
+                .contains("--version")
+        );
+    }
+}
+
+#[test]
+fn show_report_json_outputs_summary_and_preserves_exit_code() {
+    let report = Report::new(false, Vec::new(), vec!["More schedules remain".into()]).unwrap();
+    let mut bytes = Vec::new();
+    report.write(&mut bytes).unwrap();
+    let file = InputFile::new("report-json.json", &bytes);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
+        .args(["show-report", "--json"])
+        .arg(&file.0)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stderr.is_empty());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.ends_with('\n'));
+    assert_eq!(
+        stdout.trim_end(),
+        concat!(
+            r#"{"v":1,"exit_code":2,"campaign":{"completed":false,"#,
+            r#""counts":{"pass":0,"fail":0,"inconclusive":0,"error":0},"#,
+            r#""unverified_scope":["More schedules remain"]},"scenarios":[]}"#,
+        )
+    );
+
+    let missing_path = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
+        .args(["show-report", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(missing_path.status.code(), Some(3));
+    assert!(missing_path.stdout.is_empty());
+    assert!(
+        String::from_utf8(missing_path.stderr)
+            .unwrap()
+            .contains("usage:")
+    );
+
+    let unknown_flag = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
+        .args(["show-report", "--xml"])
+        .output()
+        .unwrap();
+    assert_eq!(unknown_flag.status.code(), Some(3));
+    assert!(unknown_flag.stdout.is_empty());
+    assert!(
+        String::from_utf8(unknown_flag.stderr)
+            .unwrap()
+            .contains("usage:")
+    );
+
+    let unknown_flag_with_path = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
+        .args(["show-report", "--xml"])
+        .arg(&file.0)
+        .output()
+        .unwrap();
+    assert_eq!(unknown_flag_with_path.status.code(), Some(3));
+    assert!(unknown_flag_with_path.stdout.is_empty());
+    assert!(
+        String::from_utf8(unknown_flag_with_path.stderr)
+            .unwrap()
+            .contains("usage:")
+    );
+
+    let unknown_flag_after_json = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
+        .args(["show-report", "--json", "--xml"])
+        .output()
+        .unwrap();
+    assert_eq!(unknown_flag_after_json.status.code(), Some(3));
+    assert!(unknown_flag_after_json.stdout.is_empty());
+    assert!(
+        String::from_utf8(unknown_flag_after_json.stderr)
+            .unwrap()
+            .contains("usage:")
+    );
+
+    let hyphen_name = format!("-seiyaku-cli-{}-hyphen.json", std::process::id());
+    let hyphen_path = temp_dir().join(&hyphen_name);
+    File::create_new(&hyphen_path)
+        .unwrap()
+        .write_all(&bytes)
+        .unwrap();
+    let _hyphen_guard = InputFile(hyphen_path);
+
+    let bare_hyphen = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
+        .current_dir(temp_dir())
+        .args(["show-report", &hyphen_name])
+        .output()
+        .unwrap();
+    assert_eq!(bare_hyphen.status.code(), Some(3));
+    assert!(bare_hyphen.stdout.is_empty());
+    assert!(
+        String::from_utf8(bare_hyphen.stderr)
+            .unwrap()
+            .contains("usage:")
+    );
+
+    let escaped_hyphen_text = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
+        .current_dir(temp_dir())
+        .args(["show-report", "--", &hyphen_name])
+        .output()
+        .unwrap();
+    assert_eq!(escaped_hyphen_text.status.code(), Some(2));
+    assert!(escaped_hyphen_text.stderr.is_empty());
+    assert!(
+        String::from_utf8(escaped_hyphen_text.stdout)
+            .unwrap()
+            .contains("Recorded report (format validated)")
+    );
+
+    let escaped_hyphen_json = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
+        .current_dir(temp_dir())
+        .args(["show-report", "--json", "--", &hyphen_name])
+        .output()
+        .unwrap();
+    assert_eq!(escaped_hyphen_json.status.code(), Some(2));
+    assert!(escaped_hyphen_json.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(escaped_hyphen_json.stdout)
+            .unwrap()
+            .trim_end(),
+        stdout.trim_end()
+    );
+
+    let trailing_flag = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
+        .arg("show-report")
+        .arg(&file.0)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(trailing_flag.status.code(), Some(3));
+    assert!(trailing_flag.stdout.is_empty());
+    assert!(
+        String::from_utf8(trailing_flag.stderr)
+            .unwrap()
+            .contains("usage:")
+    );
+
+    let unknown_version = String::from_utf8(bytes)
+        .unwrap()
+        .replacen(r#""v":1"#, r#""v":42"#, 1);
+    file.write(unknown_version.as_bytes());
+    let invalid = Command::new(env!("CARGO_BIN_EXE_seiyaku-cli"))
+        .args(["show-report", "--json"])
+        .arg(&file.0)
+        .output()
+        .unwrap();
+    assert_eq!(invalid.status.code(), Some(3));
+    assert!(invalid.stdout.is_empty());
+    assert!(
+        String::from_utf8(invalid.stderr)
+            .unwrap()
+            .contains("unsupported report version 42")
+    );
+}
