@@ -159,6 +159,25 @@ impl Report {
         output
     }
 
+    /// Machine-readable JSON summary matching the recorded campaign counts,
+    /// exit code, and per-scenario outcomes without re-running the Oracle.
+    pub fn write_summary_json(&self, output: impl Write) -> Result<(), ReportError> {
+        self.validate()?;
+        let summary = ReportSummaryJson::from_report(self);
+        let mut buffer = BoundedOutput::default();
+        serde_json::to_writer(&mut buffer, &summary).map_err(|error| {
+            if buffer.exceeded {
+                ReportError::TooLarge
+            } else {
+                ReportError::Json(error)
+            }
+        })?;
+        buffer.write_all(b"\n").map_err(|_| ReportError::TooLarge)?;
+        let mut output = output;
+        output.write_all(&buffer.bytes)?;
+        Ok(())
+    }
+
     fn validate(&self) -> Result<(), ReportError> {
         if self.v != VERSION {
             return Err(ReportError::UnsupportedVersion(self.v));
@@ -610,6 +629,95 @@ fn nonempty(value: &str) -> Result<(), ReportError> {
         return Err(ReportError::Invalid("empty explanation or reference"));
     }
     Ok(())
+}
+
+#[derive(Serialize)]
+struct ReportSummaryJson<'a> {
+    v: u64,
+    exit_code: u8,
+    campaign: &'a CampaignSummary,
+    scenarios: Vec<ScenarioSummaryJson<'a>>,
+}
+
+impl<'a> ReportSummaryJson<'a> {
+    fn from_report(report: &'a Report) -> Self {
+        let scenarios = report
+            .scenarios
+            .iter()
+            .map(ScenarioSummaryJson::from_scenario)
+            .collect();
+        Self {
+            v: report.v,
+            exit_code: report.exit_code(),
+            campaign: &report.campaign,
+            scenarios,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ScenarioSummaryJson<'a> {
+    name: &'a str,
+    verdict: &'static str,
+    unverified_scope: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    counterexample: Option<CounterexampleSummaryJson<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<InconclusiveReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'a str>,
+}
+
+impl<'a> ScenarioSummaryJson<'a> {
+    fn from_scenario(scenario: &'a ScenarioReport) -> Self {
+        match &scenario.result {
+            ScenarioResult::Pass { .. } => Self {
+                name: &scenario.name,
+                verdict: "pass",
+                unverified_scope: &scenario.unverified_scope,
+                counterexample: None,
+                reason: None,
+                message: None,
+            },
+            ScenarioResult::Fail { counterexample, .. } => Self {
+                name: &scenario.name,
+                verdict: "fail",
+                unverified_scope: &scenario.unverified_scope,
+                counterexample: Some(CounterexampleSummaryJson {
+                    expected: &counterexample.expected,
+                    observed: &counterexample.observed,
+                    explanation: &counterexample.explanation,
+                    replay: &counterexample.replay,
+                }),
+                reason: None,
+                message: None,
+            },
+            ScenarioResult::Inconclusive { reason, .. } => Self {
+                name: &scenario.name,
+                verdict: "inconclusive",
+                unverified_scope: &scenario.unverified_scope,
+                counterexample: None,
+                reason: Some(*reason),
+                message: None,
+            },
+            ScenarioResult::Error { message } => Self {
+                name: &scenario.name,
+                verdict: "error",
+                unverified_scope: &scenario.unverified_scope,
+                counterexample: None,
+                reason: None,
+                message: Some(message),
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CounterexampleSummaryJson<'a> {
+    expected: &'a str,
+    observed: &'a str,
+    explanation: &'a str,
+    replay: &'a ReplayReference,
 }
 
 #[derive(Default)]

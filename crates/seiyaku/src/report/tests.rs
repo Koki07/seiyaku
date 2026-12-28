@@ -503,3 +503,87 @@ fn response_only_failure_reports_the_concrete_response_without_final_state() {
             .is_err()
     );
 }
+
+#[test]
+fn summary_json_includes_campaign_counts_exit_code_and_scenario_details() {
+    let model = Model::default();
+    let ok = history(Some(1), false, None, Termination::Normal);
+    let pass = scenario("valid run", &ok, &model);
+    let bad = history(Some(2), false, None, Termination::Normal);
+    let fail = scenario("mismatched balance", &bad, &model);
+    let budget = history(Some(1), false, Some(0), Termination::Normal);
+    let inconclusive = scenario("exhausted", &budget, &model);
+
+    let report = Report::new(
+        false,
+        vec![pass, fail, inconclusive],
+        vec!["remaining\x1b[31m scope".into()],
+    )
+    .unwrap();
+
+    let mut bytes = Vec::new();
+    report.write_summary_json(&mut bytes).unwrap();
+    assert!(bytes.ends_with(b"\n"));
+    let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(parsed["v"], VERSION);
+    assert_eq!(parsed["exit_code"], report.exit_code());
+    assert_eq!(parsed["campaign"]["completed"], false);
+    assert_eq!(parsed["campaign"]["counts"]["pass"], 1);
+    assert_eq!(parsed["campaign"]["counts"]["fail"], 1);
+    assert_eq!(parsed["campaign"]["counts"]["inconclusive"], 1);
+    assert_eq!(parsed["campaign"]["counts"]["error"], 0);
+    assert_eq!(
+        parsed["campaign"]["unverified_scope"][0],
+        "remaining\x1b[31m scope"
+    );
+
+    let scenarios = parsed["scenarios"].as_array().unwrap();
+    assert_eq!(scenarios.len(), 3);
+    assert_eq!(scenarios[0]["name"], "valid run");
+    assert_eq!(scenarios[0]["verdict"], "pass");
+    assert!(scenarios[0].get("counterexample").is_none());
+
+    assert_eq!(scenarios[1]["name"], "mismatched balance");
+    assert_eq!(scenarios[1]["verdict"], "fail");
+    assert!(
+        scenarios[1]["counterexample"]["explanation"]
+            .as_str()
+            .unwrap()
+            .contains("not a certificate")
+    );
+    assert_eq!(scenarios[1]["counterexample"]["replay"]["kind"], "virtual");
+
+    assert_eq!(scenarios[2]["name"], "exhausted");
+    assert_eq!(scenarios[2]["verdict"], "inconclusive");
+    assert!(scenarios[2].get("reason").is_some());
+
+    let error_report = Report::new(
+        true,
+        vec![ScenarioReport {
+            name: "adapter failure".into(),
+            unverified_scope: Vec::new(),
+            run: None,
+            result: ScenarioResult::Error {
+                message: "adapter crashed".into(),
+            },
+        }],
+        Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(error_report.exit_code(), 3);
+    let mut error_bytes = Vec::new();
+    error_report.write_summary_json(&mut error_bytes).unwrap();
+    assert!(error_bytes.ends_with(b"\n"));
+    let parsed_error: serde_json::Value = serde_json::from_slice(&error_bytes).unwrap();
+    assert_eq!(parsed_error["v"], VERSION);
+    assert_eq!(parsed_error["exit_code"], 3);
+    assert_eq!(parsed_error["campaign"]["completed"], true);
+    assert_eq!(parsed_error["campaign"]["counts"]["error"], 1);
+    let error_scenarios = parsed_error["scenarios"].as_array().unwrap();
+    assert_eq!(error_scenarios.len(), 1);
+    assert_eq!(error_scenarios[0]["name"], "adapter failure");
+    assert_eq!(error_scenarios[0]["verdict"], "error");
+    assert_eq!(error_scenarios[0]["message"], "adapter crashed");
+    assert!(error_scenarios[0].get("counterexample").is_none());
+    assert!(error_scenarios[0].get("reason").is_none());
+}
